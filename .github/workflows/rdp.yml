@@ -1,0 +1,62 @@
+name: Windows 11 ARM64 RDP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secure-rdp:
+    runs-on: windows-11-arm
+    timeout-minutes: 350
+
+    steps:
+      - name: Configure Remote Desktop
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw "RDP_PASSWORD secret is missing"
+          }
+
+          $password = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+
+          $user = Get-LocalUser -Name "rdpuser" -ErrorAction SilentlyContinue
+
+          if ($null -eq $user) {
+            New-LocalUser -Name "rdpuser" -Password $password -PasswordNeverExpires
+          } else {
+            Set-LocalUser -Name "rdpuser" -Password $password
+          }
+
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "rdpuser" -ErrorAction SilentlyContinue
+
+          Set-ItemProperty `
+            -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" -Value 0
+
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+
+      - name: Connect Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+
+      - name: Show Connection Details
+        shell: pwsh
+        run: |
+          $ip = tailscale ip -4
+          Write-Host "RDP IP: $ip"
+          Write-Host "Port: 3389"
+          Write-Host "Username: rdpuser"
+
+      - name: Keep Session Alive
+        shell: pwsh
+        run: |
+          Start-Sleep -Seconds 20400
+          
