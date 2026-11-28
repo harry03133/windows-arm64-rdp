@@ -1,3 +1,4 @@
+
 name: Windows 11 ARM64 RDP
 
 on:
@@ -47,16 +48,15 @@ jobs:
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
 
-      - name: Show Connection Details
+      - name: Verify Windows Architecture
         shell: pwsh
         run: |
-          $ip = tailscale ip -4
-          Write-Host "RDP IP: $ip"
-          Write-Host "Port: 3389"
-          Write-Host "Username: rdpuser"
+          Get-ComputerInfo |
+            Select-Object WindowsProductName, WindowsVersion, OsArchitecture
 
-      - name: Keep Session Alive
+      - name: Show Tailscale Status
         shell: pwsh
         run: |
-          Start-Sleep -Seconds 20400
+          tailscale status
+          tailscale ip -4
           
