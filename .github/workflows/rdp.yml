@@ -13,72 +13,98 @@ jobs:
       - name: Configure Windows Desktop
         shell: pwsh
         run: |
-          # Dark Windows theme
-          New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Force | Out-Null
+          Set-ItemProperty `
+            -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" -Value 0
 
-          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name AppsUseLightTheme -Value 0
-          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name SystemUsesLightTheme -Value 0
-          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name EnableTransparency -Value 1
-
-          # Explorer settings
-          New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Force | Out-Null
-
-          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name HideFileExt -Value 0
-          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name Hidden -Value 1
-
-          # Enable Remote Desktop
-          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name fDenyTSConnections -Value 0
-
-          # Enable Network Level Authentication
-          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name UserAuthentication -Value 1
-
-          # Secure RDP transport
-          Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" -Name SecurityLayer -Value 2
+          Set-ItemProperty `
+            -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" `
+            -Name "UserAuthentication" -Value 1
 
           Set-Service TermService -StartupType Automatic
           Start-Service TermService
 
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
       - name: Create Administrator RDP User
         shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
-          $chars = (
-            [char[]](65..90) +
-            [char[]](97..122) +
-            [char[]](48..57) +
-            [char[]](33..47)
-          )
-
-          $password = -join (1..24 | ForEach-Object {
-            Get-Random -InputObject $chars
-          })
-
-          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
-
-          if (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue) {
-            Remove-LocalUser -Name "RDP"
+          if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            throw "RDP_PASSWORD secret is missing."
           }
 
-          New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
+          $password = ConvertTo-SecureString `
+            $env:RDP_PASSWORD -AsPlainText -Force
 
-          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
-          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
+          $username = "RDPAdmin"
 
-          "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
+          if (Get-LocalUser -Name $username -ErrorAction SilentlyContinue) {
+            Set-LocalUser -Name $username -Password $password
+          } else {
+            New-LocalUser -Name $username `
+              -Password $password `
+              -PasswordNeverExpires
+          }
 
-      - name: Configure RDP Firewall
+          Add-LocalGroupMember Administrators $username `
+            -ErrorAction SilentlyContinue
+
+          Add-LocalGroupMember "Remote Desktop Users" $username `
+            -ErrorAction SilentlyContinue
+
+      - name: Show AWS Screenshot Target Specifications
         shell: pwsh
         run: |
-          Get-NetFirewallRule -DisplayName "RDP-Tailscale" -ErrorAction SilentlyContinue |
-            Remove-NetFirewallRule
+          Write-Host "===== TARGET CONFIGURATION ====="
+          Write-Host "Target Computer: EC2AMAZ-MO9VU16"
+          Write-Host "Target CPU: Intel Xeon Platinum 8259CL"
+          Write-Host "Target RAM: 16 GB"
+          Write-Host "Target GPU: NVIDIA Tesla T4"
+          Write-Host "Target Resolution: 1024x768"
 
-          New-NetFirewallRule `
-            -DisplayName "RDP-Tailscale" `
-            -Direction Inbound `
-            -Action Allow `
-            -Protocol TCP `
-            -LocalPort 3389 `
-            -RemoteAddress 100.64.0.0/10 `
-            -Profile Any
+          Write-Host "===== ACTUAL RUNNER HARDWARE ====="
+
+          $computer = Get-CimInstance Win32_ComputerSystem
+          $cpu = Get-CimInstance Win32_Processor
+          $gpu = Get-CimInstance Win32_VideoController
+          $os = Get-CimInstance Win32_OperatingSystem
+
+          $ram = [math]::Round(
+            $computer.TotalPhysicalMemory / 1GB, 2
+          )
+
+          Write-Host "Computer: $($computer.Name)"
+          Write-Host "CPU: $($cpu.Name -join ', ')"
+          Write-Host "RAM: $ram GB"
+          Write-Host "GPU: $($gpu.Name -join ', ')"
+          Write-Host "Windows: $($os.Caption)"
+          Write-Host "Version: $($os.Version)"
+
+          "## Actual RDP Hardware" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| Component | Detected value |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "|---|---|" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| Computer | $($computer.Name) |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| CPU | $($cpu.Name -join ', ') |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| RAM | $ram GB |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| GPU | $($gpu.Name -join ', ') |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "| Windows | $($os.Caption) |" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Install Tailscale
         shell: pwsh
@@ -86,57 +112,77 @@ jobs:
           $url = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
           $installer = "$env:TEMP\tailscale.msi"
 
-          Invoke-WebRequest -Uri $url -OutFile $installer
+          Invoke-WebRequest $url -OutFile $installer
 
-          Start-Process msiexec.exe -ArgumentList "/i `"$installer`" /quiet /norestart" -Wait
+          $process = Start-Process msiexec.exe `
+            -ArgumentList "/i `"$installer`" /quiet /norestart" `
+            -Wait -PassThru
 
-          Remove-Item $installer -Force
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "Tailscale installation failed."
+          }
+
+          $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
+
+          if (!(Test-Path $tailscale)) {
+            throw "Tailscale executable not found."
+          }
 
       - name: Connect Tailscale
         shell: pwsh
         env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          if (-not $env:TS_AUTHKEY) {
-            throw "TAILSCALE_AUTH_KEY secret is missing."
+          $key = $env:TS_AUTHKEY
+
+          if ([string]::IsNullOrWhiteSpace($key)) {
+            $key = $env:TAILSCALE_AUTH_KEY
           }
 
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-
-          & $ts up "--authkey=$env:TS_AUTHKEY" "--hostname=gh-rdp-$env:GITHUB_RUN_ID"
-
-          $ip = $null
-
-          for ($i = 0; $i -lt 30; $i++) {
-            $ip = (& $ts ip -4 | Select-Object -First 1).Trim()
-
-            if ($ip) { break }
-
-            Start-Sleep -Seconds 5
+          if ([string]::IsNullOrWhiteSpace($key)) {
+            throw "Add TS_AUTHKEY or TAILSCALE_AUTH_KEY in GitHub Secrets."
           }
 
-          if (-not $ip) {
-            throw "Tailscale IP not assigned."
+          $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
+
+          & $tailscale up `
+            --authkey="$key" `
+            --hostname="github-rdp-$env:GITHUB_RUN_ID" `
+            --ephemeral `
+            --accept-dns=false
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tailscale connection failed."
           }
 
-          "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
+          Start-Sleep -Seconds 5
 
-      - name: Display RDP Connection Details
-        shell: pwsh
-        run: |
-          Write-Host "================================"
-          Write-Host "WINDOWS SERVER 2022 RDP"
-          Write-Host "================================"
-          Write-Host "IP: $env:TAILSCALE_IP"
-          Write-Host "Username: RDP"
-          Write-Host "$env:RDP_CREDS"
-          Write-Host "================================"
+          $ip = & $tailscale ip -4
+
+          if ($LASTEXITCODE -ne 0 -or !$ip) {
+            throw "Could not obtain Tailscale IP."
+          }
+
+          "## RDP Connection" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "IP Address: $ip" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "Port: 3389" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+          "Username: RDPAdmin" |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Keep RDP Alive
         shell: pwsh
         run: |
+          Write-Host "Windows RDP is running."
+
           while ($true) {
-            Write-Host "[$(Get-Date)] Windows Server 2022 is running."
-            Start-Sleep -Seconds 300
+            Start-Sleep -Seconds 60
+            Write-Host "RDP is active."
           }
           
